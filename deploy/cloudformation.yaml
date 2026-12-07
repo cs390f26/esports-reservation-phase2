@@ -1,0 +1,172 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Esports Reservation System (Phase 2) - Managed PostgreSQL (RDS), Secrets Manager,
+  Security Groups, and Flask API behind an Application Load Balancer and Auto Scaling Group.
+  Note: The S3 static website bucket is deployed separately from this stack.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC for the RDS database, security groups, ALB, and EC2 instances (default VPC in Learner Lab).
+
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: >-
+      At least two subnets in different Availability Zones (required by RDS DBSubnetGroup
+      and the Application Load Balancer). In us-east-1 Learner Lab, avoid us-east-1e
+      since t3.micro / db.t3.micro may not be supported there.
+
+  DBInstanceClass:
+    Type: String
+    Default: db.t3.micro
+    AllowedValues:
+      - db.t3.micro
+      - db.t4g.micro
+    Description: RDS instance class (db.t3.micro is Free Tier / Learner Lab friendly).
+
+  DBEngineVersion:
+    Type: String
+    Default: "16"
+    Description: PostgreSQL major engine version.
+
+  DBName:
+    Type: String
+    Default: esports
+    Description: Initial PostgreSQL database name created inside the RDS instance.
+
+  DBUsername:
+    Type: String
+    Default: esportsadmin
+    Description: Master username for PostgreSQL.
+
+  # ----------------------------------------------------------------------------
+  # TODO (EC2 Flask): Uncomment or add parameters needed for Launch Template / ASG
+  # ----------------------------------------------------------------------------
+  
+  # ----------------------------------------------------------------------------
+  # TODO (S3): Optional CORS origin parameter if restricting flask-cors to the
+  #            separately deployed S3 website URL (e.g. http://<bucket>.s3-website-us-east-1.amazonaws.com)
+  # ----------------------------------------------------------------------------
+  # FrontendOrigin:
+  #   Type: String
+  #   Default: "*"
+  #   Description: Allowed browser origin for flask-cors (S3 static website URL).
+
+Resources:
+  # ============================================================================
+  # SECTION 1: SECURITY GROUPS
+  # ============================================================================
+  # TODO (Security Groups): Add the three security groups below in !Ref VpcId:
+
+  # ============================================================================
+  # SECTION 2: RDS POSTGRESQL DATABASE & SECRETS MANAGER
+  # ============================================================================
+  
+  DBSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: !Sub "PostgreSQL credentials and connection details for ${AWS::StackName}"
+      GenerateSecretString:
+        SecretStringTemplate: !Sub '{"username": "${DBUsername}", "dbname": "${DBName}"}'
+        GenerateStringKey: password
+        PasswordLength: 24
+        # Avoid punctuation so RDS never rejects disallowed characters and URI encoding stays clean.
+        ExcludePunctuation: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-db-secret"
+
+  # Groups the provided VPC subnets (across at least 2 AZs) for the RDS instance.
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: !Sub "Subnets for ${AWS::StackName} RDS PostgreSQL database"
+      SubnetIds: !Ref SubnetIds
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-db-subnet-group"
+
+  # Managed PostgreSQL database shared by all Flask EC2 instances in the Auto Scaling Group.
+  # DeletionPolicy: Delete overrides CloudFormation's default Snapshot policy so
+  # stack teardown deletes the database cleanly and quickly without leaving snapshots behind.
+  EsportsDB:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      DBName: !Ref DBName
+      Engine: postgres
+      EngineVersion: !Ref DBEngineVersion
+      DBInstanceClass: !Ref DBInstanceClass
+      AllocatedStorage: "20"
+      StorageType: gp2
+      MasterUsername: !Ref DBUsername
+      # Pull the generated password from DBSecret at deploy time (never hardcoded).
+      # Uses explicit Secrets Manager secret instead of ManageMasterUserPassword to
+      # avoid KMS grant restrictions in AWS Academy Learner Lab.
+      MasterUserPassword: !Join
+        - ""
+        - - "{{resolve:secretsmanager:"
+          - !Ref DBSecret
+          - ":SecretString:password}}"
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      # TODO (Security Groups): Once DBSecurityGroup is defined in Section 1, uncomment:
+      # VPCSecurityGroups:
+      #   - !Ref DBSecurityGroup
+      PubliclyAccessible: false
+      MultiAZ: false
+      # Disable automated backups so creation and teardown stay fast for class demos.
+      BackupRetentionPeriod: 0
+      AutoMinorVersionUpgrade: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-db"
+
+  # Attaches DBSecret to EsportsDB so Secrets Manager automatically populates
+  # host, port, engine, and dbInstanceIdentifier into the secret JSON alongside
+  # username, password, and dbname. Flask only needs DBSecret's ARN to connect.
+  DBSecretAttachment:
+    Type: AWS::SecretsManager::SecretTargetAttachment
+    Properties:
+      SecretId: !Ref DBSecret
+      TargetId: !Ref EsportsDB
+      TargetType: AWS::RDS::DBInstance
+
+  # ============================================================================
+  # SECTION 3: EC2 FLASK API, LOAD BALANCER & AUTO SCALING GROUP
+  # ============================================================================
+  # TODO (EC2 Flask): Add the compute and load balancing resources below:
+
+  # ============================================================================
+  # SECTION 4: S3 STATIC WEBSITE (SEPARATE DEPLOYMENT — DO NOT PUT BUCKET HERE)
+  # ============================================================================
+  # TODO (S3): Per the Phase 2 requirements, the S3 website bucket MUST be separate
+  # from the API + database deployment so tearing down this stack does not delete
+  # the static website bucket (and vice versa).
+
+Outputs:
+  # RDS & Secrets Manager outputs (available now)
+  DBEndpoint:
+    Description: Private hostname of the RDS PostgreSQL instance (reachable from inside the VPC).
+    Value: !GetAtt EsportsDB.Endpoint.Address
+
+  DBPort:
+    Description: Port of the RDS PostgreSQL instance (5432).
+    Value: !GetAtt EsportsDB.Endpoint.Port
+
+  DBName:
+    Description: PostgreSQL database name.
+    Value: !Ref DBName
+
+  DBSecretArn:
+    Description: ARN of the Secrets Manager secret holding username, password, host, port, and dbname.
+    Value: !Ref DBSecret
+
+  # TODO (EC2 Flask): Uncomment once ApplicationLoadBalancer is added in Section 3.
+  # LoadBalancerDNS:
+  #   Description: Public DNS name of the Application Load Balancer (used by the S3 frontend).
+  #   Value: !GetAtt ApplicationLoadBalancer.DNSName
+  #
+  # ApiUrl:
+  #   Description: Base URL for the Flask API behind the ALB.
+  #   Value: !Sub "http://${ApplicationLoadBalancer.DNSName}"
