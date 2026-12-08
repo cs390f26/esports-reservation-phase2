@@ -1,7 +1,8 @@
 import sqlite3
 from datetime import date, datetime, timedelta
 
-from flask import Flask, current_app, g, jsonify, redirect, request
+from flask import Flask, current_app, g, jsonify, request
+from flask_cors import CORS
 
 from esports.database import database_path
 
@@ -11,7 +12,8 @@ EQUIPMENT_STATUSES = COMPUTER_STATUSES
 EQUIPMENT_CATEGORIES = ("HEADSET", "CONTROLLER")
 
 # The UI in static/ is served from the site root, next to the API.
-app = Flask(__name__, static_url_path="")
+app = Flask(__name__, static_folder=None)
+CORS(app, origins="*", send_wildcard=True)  # Allow the UI to call the API from any host.
 # Tests point this at a temporary file.
 app.config["DATABASE"] = str(database_path())
 
@@ -193,11 +195,6 @@ def apply_update(db, table, id_column, row_id, fields):
         f"UPDATE {table} SET {assignments} WHERE {id_column} = ?",
         (*fields.values(), row_id),
     )
-
-
-@app.get("/")
-def index():
-    return redirect("/01-overview.html")
 
 
 @app.get("/health")

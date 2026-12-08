@@ -1,19 +1,12 @@
-def test_root_redirects_to_overview(client):
-    response = client.get("/")
-    assert response.status_code == 302
-    assert response.headers["Location"].endswith("/01-overview.html")
+def test_ui_pages_are_not_served_by_flask(client):
+    # The pages, app.js, and styles.css are served from S3, not by Flask.
+    for path in ("/", "/01-overview.html", "/app.js", "/styles.css"):
+        assert client.get(path).status_code == 404, path
 
 
-def test_ui_pages_are_served(client):
-    pages = ("01-overview.html", "02-reservation.html", "03-space-details.html", "04-settings.html")
-    for page in pages:
-        # Static files are streamed; the with block closes the file afterwards.
-        with client.get(f"/{page}") as response:
-            assert response.status_code == 200, page
-            assert b"app.js" in response.data
-    for asset in ("app.js", "styles.css"):
-        with client.get(f"/{asset}") as response:
-            assert response.status_code == 200, asset
+def test_api_sends_cors_header(client):
+    response = client.get("/inventory", headers={"Origin": "http://example.com"})
+    assert response.headers["Access-Control-Allow-Origin"] == "*"
 
 
 def test_health(client):

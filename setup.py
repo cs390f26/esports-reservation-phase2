@@ -6,6 +6,6 @@ setup(
     packages=find_packages(where="src"),
     # The UI and SQL files ship inside the package.
     package_data={"esports": ["static/*", "sql/*.sql"]},
-    install_requires=["flask"],
+    install_requires=["flask", "flask-cors"],
     python_requires=">=3.9",
 )
