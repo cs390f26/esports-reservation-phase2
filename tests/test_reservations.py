@@ -3,6 +3,7 @@ from datetime import datetime
 import pytest
 
 from conftest import TODAY, TOMORROW
+from esports import database
 
 
 def test_create_reservation(book):
@@ -190,18 +191,66 @@ def test_cannot_cancel_after_the_block_ends(client, book, clock):
 
 
 def test_database_error_returns_500_and_saves_nothing(client, book, inventory_db):
-    import sqlite3
-
     # Make the equipment link insert fail after the reservation row is written.
-    db = sqlite3.connect(inventory_db)
-    db.execute(
-        """CREATE TRIGGER fail_links BEFORE INSERT ON ReservationEquipment
-           BEGIN SELECT RAISE(ABORT, 'disk on fire'); END"""
+    db = database.connect()
+    db.execute_script(
+        """CREATE FUNCTION fail_links() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN RAISE EXCEPTION 'disk on fire'; END $$;
+           CREATE TRIGGER fail_links BEFORE INSERT ON ReservationEquipment
+           FOR EACH ROW EXECUTE FUNCTION fail_links();"""
     )
-    db.commit()
     db.close()
 
     response = book(equipment_ids=[1])
     assert response.status_code == 500
     assert response.get_json()["code"] == "RESERVATION_FAILED"
     assert client.get("/reservations").get_json() == []
+
+
+def test_parallel_bookings_for_one_slot_book_it_once(client, clock):
+    # Each thread gets its own app context and database connection, like
+    # requests landing on different API instances behind the load balancer.
+    import threading
+
+    from esports import app as app_module
+
+    statuses = []
+    start = threading.Barrier(6, timeout=10)
+
+    def attempt(n):
+        with app_module.app.test_client() as own_client:
+            start.wait()
+            body = {"user_id": f"racer {n}", "space_id": 1, "date": TOMORROW, "start_hour": 14}
+            statuses.append(own_client.post("/reservations", json=body).status_code)
+
+    threads = [threading.Thread(target=attempt, args=(n,)) for n in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(statuses) == [201, 409, 409, 409, 409, 409]
+    assert len(client.get("/reservations").get_json()) == 1
+
+
+def test_unique_index_catches_a_booking_written_after_the_check(client, book):
+    # Simulate another writer slipping in between the availability check and the
+    # insert: a trigger books the same slot just before our row is written.
+    db = database.connect()
+    db.execute_script(
+        """CREATE FUNCTION sneak_in() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN
+             IF NEW.user_name <> 'sneaky' THEN
+               INSERT INTO Reservations (user_name, space_id, start_time, end_time, status)
+               VALUES ('sneaky', NEW.space_id, NEW.start_time, NEW.end_time, 'CONFIRMED');
+             END IF;
+             RETURN NEW;
+           END $$;
+           CREATE TRIGGER sneak_in BEFORE INSERT ON Reservations
+           FOR EACH ROW EXECUTE FUNCTION sneak_in();"""
+    )
+    db.close()
+
+    response = book()
+    assert response.status_code == 409
+    assert response.get_json()["code"] == "SPACE_BOOKED"

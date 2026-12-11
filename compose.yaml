@@ -1,0 +1,18 @@
+# Local PostgreSQL for development and tests: `docker compose up -d`.
+# Same major version as the RDS instance in deploy/cloudformation.yaml.
+# The defaults in src/esports/database.py match these settings.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: esports
+      POSTGRES_PASSWORD: esports
+      POSTGRES_DB: esports
+      TZ: America/New_York
+    ports:
+      - "${ESPORTS_DB_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:

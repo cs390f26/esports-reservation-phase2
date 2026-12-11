@@ -1,0 +1,57 @@
+name: CI
+
+# Lint and test every push to main and every pull request.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    # Tests create and drop their own databases on this server.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: esports
+          POSTGRES_PASSWORD: esports
+          POSTGRES_DB: esports
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U esports"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=20
+
+    env:
+      ESPORTS_DB_HOST: 127.0.0.1
+      ESPORTS_DB_PORT: "5432"
+      ESPORTS_DB_USER: esports
+      ESPORTS_DB_PASSWORD: esports
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -e .
+
+      - name: Lint (ruff)
+        run: ruff check .
+
+      - name: Check formatting (ruff)
+        run: ruff format --check .
+
+      - name: Unit tests (pytest)
+        run: pytest

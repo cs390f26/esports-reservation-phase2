@@ -13,7 +13,8 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 pip install -e .                # installs the esports package
-python scripts/seed.py          # creates esports.db and loads the demo data
+docker compose up -d           # local PostgreSQL 16 (needs Docker Desktop)
+python scripts/seed.py          # creates the tables and loads the demo data
 flask --app esports.app run     # http://127.0.0.1:5000/
 pytest                          # unit tests with coverage
 ```
@@ -64,7 +65,7 @@ See [docs/deploy.md](docs/deploy.md) for details, reseeding a live server, and t
 | Path                                                                 | Purpose                                                                                                                          |
 | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `src/esports/app.py`                                                 | Flask server: every endpoint in `openapi.yaml`, plus the UI as static files                                                      |
-| `src/esports/database.py`                                            | Create, seed, and clear the SQLite database (used by the scripts and tests)                                                      |
+| `src/esports/database.py`                                            | Connect to PostgreSQL (env vars locally, Secrets Manager on AWS); create, seed, and clear the database                          |
 | `src/esports/static/`                                                | The four pages (overview, reservation, space details, settings), `app.js`, and `styles.css`                                      |
 | `src/esports/sql/schema.sql`                                         | Creates the five tables                                                                                                          |
 | `src/esports/sql/sampledata.sql`                                     | Demo data, dated relative to today                                                                                               |

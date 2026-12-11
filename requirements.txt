@@ -1,5 +1,7 @@
 flask
 gunicorn
+psycopg[binary]
+boto3
 pytest
 pytest-cov
 ruff
