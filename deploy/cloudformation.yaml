@@ -39,6 +39,15 @@ Parameters:
     Default: esportsadmin
     Description: Master username for PostgreSQL.
 
+  SshCidr:
+    Type: String
+    # The default matches no real client, so SSH stays closed unless you pass
+    # your own address, e.g. SshCidr=$(curl -s https://checkip.amazonaws.com)/32
+    Default: 127.0.0.1/32
+    AllowedPattern: ^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$
+    ConstraintDescription: Must be an IPv4 CIDR block such as 203.0.113.7/32.
+    Description: IPv4 range allowed to SSH (port 22) into the Flask instances.
+
   # ----------------------------------------------------------------------------
   # TODO (EC2 Flask): Uncomment or add parameters needed for Launch Template / ASG
   # ----------------------------------------------------------------------------
@@ -56,7 +65,66 @@ Resources:
   # ============================================================================
   # SECTION 1: SECURITY GROUPS
   # ============================================================================
-  # TODO (Security Groups): Add the three security groups below in !Ref VpcId:
+  # Traffic is allowed only along the request path, one hop at a time:
+  #   browser --80--> ALB --5000--> Flask instances --5432--> RDS
+  # Each group names the previous hop's group as its only source, so nothing on
+  # the internet can reach Flask or the database directly. Outbound traffic is
+  # left at the default (all allowed): instances need it to install packages,
+  # clone the repo, and call Secrets Manager.
+
+  # Public entry point: the load balancer accepts HTTP from anyone.
+  ALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Esports ALB - HTTP from anywhere
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: HTTP from browsers
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-alb-sg"
+
+  # Flask/gunicorn instances: the API port is open only to the load balancer,
+  # plus SSH from the SshCidr parameter for debugging and reseeding.
+  AppSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Esports Flask instances - 5000 from the ALB, SSH from SshCidr
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: API traffic from the load balancer only
+          IpProtocol: tcp
+          FromPort: 5000
+          ToPort: 5000
+          SourceSecurityGroupId: !Ref ALBSecurityGroup
+        - Description: SSH for the team
+          IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref SshCidr
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-app-sg"
+
+  # RDS: PostgreSQL is reachable only from the Flask instances.
+  DBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Esports RDS - PostgreSQL from the Flask instances only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: PostgreSQL from the app instances
+          IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref AppSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-db-sg"
 
   # ============================================================================
   # SECTION 2: RDS POSTGRESQL DATABASE & SECRETS MANAGER
@@ -110,9 +178,9 @@ Resources:
           - !Ref DBSecret
           - ":SecretString:password}}"
       DBSubnetGroupName: !Ref DBSubnetGroup
-      # TODO (Security Groups): Once DBSecurityGroup is defined in Section 1, uncomment:
-      # VPCSecurityGroups:
-      #   - !Ref DBSecurityGroup
+      # Only the Flask instances may connect (see DBSecurityGroup in Section 1).
+      VPCSecurityGroups:
+        - !Ref DBSecurityGroup
       PubliclyAccessible: false
       MultiAZ: false
       # Disable automated backups so creation and teardown stay fast for class demos.
