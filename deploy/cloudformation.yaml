@@ -75,15 +75,6 @@ Parameters:
       Target-tracking goal, in ALB requests per instance per minute. Above it the
       group adds instances (up to 3); well below it, it removes them (down to 1).
 
-  # ----------------------------------------------------------------------------
-  # TODO (S3): Optional CORS origin parameter if restricting flask-cors to the
-  #            separately deployed S3 website URL (e.g. http://<bucket>.s3-website-us-east-1.amazonaws.com)
-  # ----------------------------------------------------------------------------
-  # FrontendOrigin:
-  #   Type: String
-  #   Default: "*"
-  #   Description: Allowed browser origin for flask-cors (S3 static website URL).
-
 Resources:
   # ============================================================================
   # SECTION 1: SECURITY GROUPS
@@ -357,15 +348,11 @@ Resources:
               - !GetAtt TargetGroup.TargetGroupFullName
         TargetValue: !Ref TargetRequestsPerInstance
 
-  # ============================================================================
-  # SECTION 4: S3 STATIC WEBSITE (SEPARATE DEPLOYMENT — DO NOT PUT BUCKET HERE)
-  # ============================================================================
-  # TODO (S3): Per the Phase 2 requirements, the S3 website bucket MUST be separate
-  # from the API + database deployment so tearing down this stack does not delete
-  # the static website bucket (and vice versa).
+  # The website bucket is not in this stack: it has its own (deploy/site.yaml,
+  # esports-site), so deleting one stack leaves the other alone.
 
 Outputs:
-  # RDS & Secrets Manager outputs (available now)
+  # RDS and Secrets Manager outputs.
   DBEndpoint:
     Description: Private hostname of the RDS PostgreSQL instance (reachable from inside the VPC).
     Value: !GetAtt EsportsDB.Endpoint.Address
