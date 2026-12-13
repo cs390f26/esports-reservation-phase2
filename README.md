@@ -16,7 +16,8 @@ pip install -r requirements.txt
 pip install -e .                # installs the esports package
 docker compose up -d           # local PostgreSQL 16 (needs Docker Desktop)
 python scripts/seed.py          # creates the tables and loads the demo data
-flask --app esports.app run     # http://127.0.0.1:5000/
+flask --app esports.app run     # the API on http://127.0.0.1:5000 (it serves no pages)
+open src/esports/static/01-overview.html   # the pages, calling the local API (macOS)
 pytest                          # unit tests with coverage
 ```
 

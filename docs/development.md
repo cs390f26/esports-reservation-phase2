@@ -62,16 +62,27 @@ ESPORTS_DB_SECRET_ARN="$ESPORTS_DB_SECRET_ARN" AWS_DEFAULT_REGION=us-east-1 \
 
 The demo data's reservations are dated relative to today, so reseed on the day of a demo. Every block today has at least one confirmed booking, Station 06 is inactive, and one headset is in maintenance. The Overwatch dataset brings Station 06 back online so all six desks are in the match.
 
-## 3. Run the server
+## 3. Run the API and open the pages
+
+Flask serves only the API; the pages are static files (served from S3 on AWS). Start the API in one terminal:
 
 ```bash
-flask --app esports.app run --debug
+flask --app esports.app run --debug     # API on http://127.0.0.1:5000
 ```
 
-Open <http://127.0.0.1:5000/>. To run it the way EC2 does:
+Then open the pages in a browser, either straight from disk or through a small local web server:
 
 ```bash
-gunicorn --workers 1 --bind 127.0.0.1:5000 esports.app:app
+open src/esports/static/01-overview.html            # macOS; on Windows: start src\esports\static\01-overview.html
+python -m http.server 8000 -d src/esports/static    # or serve them, then open http://localhost:8000/01-overview.html
+```
+
+`config.js` sends the pages' API calls to `http://127.0.0.1:5000` when a page is opened from a file, `localhost`, or `127.0.0.1`, and to the deployed load balancer otherwise. The API allows cross-origin requests (flask-cors), so these pages can call it. `http://127.0.0.1:5000/` itself returns 404, because Flask serves no pages.
+
+To run the API the way EC2 does:
+
+```bash
+gunicorn --workers 3 --bind 127.0.0.1:5000 esports.app:app
 ```
 
 Check the API directly:
@@ -93,7 +104,7 @@ pytest
 | File | What it covers |
 | --- | --- |
 | `tests/conftest.py` | Shared fixtures: a throwaway database, a frozen clock (2030-01-15 13:00), a Flask test client, and a `book()` helper |
-| `tests/test_inventory.py` | UI pages, `/health`, `/inventory`, and the list endpoints |
+| `tests/test_inventory.py` | `/health`, `/inventory`, the list endpoints, and that Flask serves no pages |
 | `tests/test_updates.py` | `PATCH` for spaces, computers, and equipment, including every error code |
 | `tests/test_availability.py` | Time blocks, free spaces and equipment, and invalid queries |
 | `tests/test_reservations.py` | Booking, conflicts, parallel bookings for one slot, filters, cancelling, and the 500 path |
