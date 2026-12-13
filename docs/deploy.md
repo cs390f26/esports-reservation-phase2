@@ -5,14 +5,16 @@ The system is deployed as two separate CloudFormation stacks:
 | Stack | Created by | What's in it |
 | --- | --- | --- |
 | `esports-api` | `deploy/deploy_api.sh` (template `deploy/cloudformation.yaml`) | Security groups, RDS PostgreSQL and its Secrets Manager secret, launch template, Application Load Balancer, Auto Scaling group (1 to 3 instances), scaling policy |
-| `esports-site` | See [Website](#website) | The S3 bucket that serves the pages |
+| `esports-site` | `deploy/deploy_site.sh` (template `deploy/site.yaml`) | The S3 bucket, with static website hosting and a public-read policy, that serves the pages, `app.js`, `config.js`, and `styles.css` |
 
 **The website bucket is separate from the API deployment.** Deleting `esports-api` never touches the website, and the other way round.
 
 ```text
-browser ──▶ S3 website (pages)
-browser ──HTTP :80──▶ ALB ──:5000──▶ Auto Scaling group: 1-3 × gunicorn + Flask ──:5432──▶ RDS PostgreSQL
+browser ──HTTP──▶ S3 website: the four pages, app.js, config.js, styles.css                    [esports-site]
+   └─ fetch() in app.js ──HTTP :80──▶ ALB ──:5000──▶ 1-3 × gunicorn + Flask ──:5432──▶ RDS PostgreSQL   [esports-api]
 ```
+
+The browser loads the pages from S3. Each page's `app.js` then calls the API with `fetch()` at the load balancer address, which `deploy/upload_site.sh` writes into `config.js`. Flask allows cross-origin requests (flask-cors), which is what lets a page from the S3 address call the load balancer.
 
 | Security group | Allows in | From |
 | --- | --- | --- |
@@ -71,7 +73,60 @@ curl http://<load-balancer-address>/health     # {"status":"ok"}
 
 ## Website
 
-The pages are served from the separate `esports-site` stack, which is still being written (`deploy/site.yaml` and its scripts). This section will give the commands that create the website bucket, upload the pages with the load balancer address in `config.js`, and delete the bucket.
+Deploy the API first: the website upload reads the `esports-api` stack's `ApiUrl` output and writes it into `config.js`.
+
+```bash
+deploy/deploy_site.sh
+```
+
+The script:
+
+1. Checks that `esports-api` has an `ApiUrl` output, and stops before creating anything if it doesn't.
+2. Runs `aws cloudformation deploy --stack-name esports-site` with `deploy/site.yaml`. The stack is one S3 bucket named `esports-site-<account id>`, with static website hosting (`01-overview.html` is the index and error page) and a bucket policy that lets anyone read its files. Object ACLs stay blocked, so the policy is the only thing that makes files public. It takes under a minute.
+3. Runs `deploy/upload_site.sh` (below), which ends by printing the site address:
+
+```text
+site is up: http://esports-site-<account id>.s3-website-us-east-1.amazonaws.com
+```
+
+Use `http://`; S3 website addresses don't serve HTTPS.
+
+### Upload changed pages
+
+```bash
+deploy/upload_site.sh
+```
+
+It copies `src/esports/static/` to a temporary folder, sets `DEPLOY_URL` in that copy of `config.js` to the API's `ApiUrl`, and syncs the folder into the bucket. The sync deletes files that no longer exist locally and marks every file `Cache-Control: no-cache`, so the next page load shows the change. The repo's `config.js` keeps its `YOUR_DNS_NAME` placeholder, so pages opened locally still call `http://127.0.0.1:5000`. The script then checks that the site serves the new `config.js`, and warns if the API's `/health` doesn't answer yet.
+
+Page changes don't need a push or a stack update; just run the script again. **Also run it after redeploying the API stack**: a new load balancer has a new address, and the pages keep calling the old one until `config.js` is uploaded again.
+
+The scripts read these environment variables:
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `SITE_STACK` | `esports-site` | Name of the website stack |
+| `API_STACK` | `esports-api` | Stack whose `ApiUrl` output goes into `config.js` |
+| `API_URL` | that `ApiUrl` output | Point the pages at another API address without looking up a stack |
+
+### Where to read the website address
+
+- At the end of the `deploy/deploy_site.sh` or `deploy/upload_site.sh` output: `site is up: http://…`
+- In the console: **CloudFormation → esports-site → Outputs → WebsiteURL**
+- From the CLI:
+
+```bash
+aws cloudformation describe-stacks --stack-name esports-site \
+  --query "Stacks[0].Outputs[?OutputKey=='WebsiteURL'].OutputValue" --output text
+```
+
+### Tear down the website
+
+```bash
+deploy/teardown_site.sh
+```
+
+It empties the bucket (CloudFormation can't delete a bucket that still has files in it), deletes the `esports-site` stack, and waits until it's gone. The API stack is not affected. The bucket costs next to nothing, so it can stay up between work sessions; after the next `deploy/deploy_api.sh`, run `deploy/upload_site.sh` to point it at the new load balancer.
 
 ## Reset the demo data on RDS
 
@@ -117,6 +172,8 @@ aws autoscaling start-instance-refresh --auto-scaling-group-name "$ASG"
 
 Template changes (`deploy/cloudformation.yaml`) are applied by running `deploy/deploy_api.sh` again.
 
+Page changes (`src/esports/static/`) go up with `deploy/upload_site.sh`; the instances don't serve the pages, so they don't need replacing.
+
 ## Checking an instance
 
 ```bash
@@ -139,3 +196,6 @@ curl -s http://localhost:5000/health
 | `AccessDenied` for Secrets Manager in the log | The instance isn't using `LabInstanceProfile` | Check the launch template's instance profile |
 | No reservations show as booked | The demo data was loaded on an earlier day | [Reset the demo data](#reset-the-demo-data-on-rds) |
 | `ssh` times out | SSH is closed by default | Deploy again with `SshCidr=<your-ip>/32` |
+| `deploy_site.sh` says `esports-api` has no `ApiUrl` output | The API stack isn't deployed, or is still being created | Run `deploy/deploy_api.sh` and let it finish, or pass `API_URL=http://<load-balancer-address>` |
+| `deploy_site.sh` fails with `AccessDenied` on `SiteBucketPolicy` | The account's Block Public Access setting rejects public bucket policies | Turn it off under **S3 → Block Public Access settings for this account**, run `deploy/teardown_site.sh`, then deploy again |
+| A page says "The lounge database could not be reached." | The API has no healthy instance yet, or `config.js` still has an old load balancer address | Check `curl http://<load-balancer-address>/health`; after redeploying the API, run `deploy/upload_site.sh` |
