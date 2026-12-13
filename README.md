@@ -1,9 +1,10 @@
 # Esports Reservation System
 
-A Flask app for booking esports lounge stations in fixed 2-hour blocks (10:00–22:00), with optional headsets and controllers. The prototype has no sign-in. On AWS it runs on two EC2 instances: an nginx reverse proxy in front of one Flask/gunicorn server that keeps its data in SQLite.
+A Flask app for booking esports lounge stations in fixed 2-hour blocks (10:00–22:00), with optional headsets and controllers. The prototype has no sign-in. On AWS, the pages are served from an S3 bucket, and the API runs on 1 to 3 EC2 instances behind an Application Load Balancer, sharing one RDS PostgreSQL database. CloudFormation creates the API side as one stack, `esports-api`; the website bucket is a separate stack.
 
 ```text
-browser ──HTTP :80──▶ esports-proxy (nginx) ──:5000──▶ esports-flask (gunicorn + Flask + SQLite)
+browser ──▶ S3 website (pages)
+browser ──HTTP :80──▶ ALB ──:5000──▶ Auto Scaling group: 1-3 × gunicorn + Flask ──:5432──▶ RDS PostgreSQL
 ```
 
 ## Quick start (local)
@@ -49,22 +50,23 @@ Learner Lab credentials expire when the session ends, so repeat these steps each
 
    An `ExpiredToken` or `InvalidClientTokenId` error means the credentials are from an earlier session. Copy them again from **AWS Details**.
 
-While you're in **AWS Details**, also select **Download PEM** and save the key as `~/.ssh/labsuser.pem` (`chmod 400 ~/.ssh/labsuser.pem`). `deploy/remote_db.sh` uses it to SSH in. You only need to do this once.
+While you're in **AWS Details**, also select **Download PEM** and save the key as `~/.ssh/labsuser.pem` (`chmod 400 ~/.ssh/labsuser.pem`). You need it only to SSH into an instance, for example to reset the demo data. You only need to do this once.
 
 ### Deploy
 
 ```bash
-deploy/deploy.sh       # security groups + both instances; prints the site URL
-deploy/teardown.sh     # terminate both instances when you are done
+git push                  # instances download deploy/userdata-flask.sh from main at boot
+deploy/deploy_api.sh      # create or update the esports-api stack; prints the load balancer address
+deploy/teardown_api.sh    # delete the stack (load balancer, instances, RDS, security groups)
 ```
 
-See [docs/deploy.md](docs/deploy.md) for details, reseeding a live server, and troubleshooting.
+See [docs/deploy.md](docs/deploy.md) for details, resetting the data on RDS, and troubleshooting.
 
 ## What's in the repo
 
 | Path                                                                 | Purpose                                                                                                                          |
 | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `src/esports/app.py`                                                 | Flask server: every endpoint in `openapi.yaml`, plus the UI as static files                                                      |
+| `src/esports/app.py`                                                 | Flask server: every endpoint in `openapi.yaml`                                                                                   |
 | `src/esports/database.py`                                            | Connect to PostgreSQL (env vars locally, Secrets Manager on AWS); create, seed, and clear the database                          |
 | `src/esports/static/`                                                | The four pages (overview, reservation, space details, settings), `app.js`, and `styles.css`                                      |
 | `src/esports/sql/schema.sql`                                         | Creates the five tables                                                                                                          |
@@ -77,14 +79,10 @@ See [docs/deploy.md](docs/deploy.md) for details, reseeding a live server, and t
 | `setup.py`, `requirements.txt`                                       | Package definition and the libraries to install (app, server, and dev tools)                                                     |
 | `pytest.ini`, `ruff.toml`                                            | Test settings (90% coverage minimum) and lint/format settings                                                                    |
 | `.github/workflows/ci.yml`                                           | Runs ruff and pytest on every push to `main` and every pull request                                                              |
-| `deploy/esports.service`                                             | systemd unit that runs gunicorn on the Flask instance                                                                            |
-| `deploy/nginx.conf`                                                  | Proxy config; the nginx user data fills in the Flask instance's IP                                                               |
-| `deploy/userdata-flask.sh`                                           | EC2 user data for the Flask instance                                                                                             |
-| `deploy/userdata-nginx.sh`                                           | EC2 user data for the nginx proxy instance                                                                                       |
-| `deploy/deploy.sh`                                                   | Launch everything with the AWS CLI                                                                                               |
-| `deploy/teardown.sh`                                                 | Terminate the instances                                                                                                          |
-| `deploy/make_security_groups.sh`, `deploy/delete_security_groups.sh` | Create or delete the two security groups                                                                                         |
-| `deploy/remote_db.sh`                                                | Run `seed`, `clear`, or `init_db` on the deployed Flask instance                                                                 |
+| `deploy/cloudformation.yaml`                                         | The `esports-api` stack: security groups, RDS and its secret, launch template, load balancer, Auto Scaling group, scaling policy |
+| `deploy/userdata-flask.sh`                                           | EC2 user data: installs the app, seeds an empty database, starts gunicorn (downloaded from GitHub by the launch template)         |
+| `deploy/esports.service`                                             | systemd unit that runs gunicorn on each instance                                                                                 |
+| `deploy/deploy_api.sh`, `deploy/teardown_api.sh`                     | Create or update, and delete, the `esports-api` stack                                                                            |
 | `openapi.yaml`                                                       | The HTTP contract between the browser and the server                                                                             |
 | `docs/`                                                              | [Use cases](docs/use_cases.md), [data model](docs/db.md), [local development](docs/development.md), [deployment](docs/deploy.md) |
 
