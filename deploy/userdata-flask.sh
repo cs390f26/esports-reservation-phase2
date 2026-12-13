@@ -47,11 +47,12 @@ ESPORTS_DB_SECRET_ARN=$ESPORTS_DB_SECRET_ARN
 AWS_DEFAULT_REGION=$AWS_DEFAULT_REGION
 EOF
 
-# Create the tables and load the demo data if the database is empty. Instances
-# launched later (scale-out) find data already there; seed.py then refuses,
-# which is fine, so its error is ignored.
-# TODO (A2): switch to the advisory-lock `--if-empty` command once it exists.
-.venv/bin/python scripts/seed.py || echo "Database already has data; not seeding."
+# Create the tables and load the demo data, but only if the database is empty.
+# A PostgreSQL advisory lock makes instances that boot at the same time take
+# turns, so only the first one seeds. Instances launched later (scale-out) find
+# data already there and skip it; existing bookings are never touched.
+# Any other failure (e.g. RDS unreachable) stops the script here.
+.venv/bin/python scripts/seed.py --if-empty
 
 cp deploy/esports.service /etc/systemd/system/
 systemctl daemon-reload
