@@ -55,7 +55,7 @@ function showLoadError(err) {
 async function api(path, options = {}) {
   let response;
   try {
-    response = await fetch(path, {
+    response = await fetch(API_BASE + path, {
       ...options,
       headers: {
         Accept: "application/json",
