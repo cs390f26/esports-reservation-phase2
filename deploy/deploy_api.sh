@@ -1,4 +1,4 @@
-  #!/usr/bin/env bash
+#!/usr/bin/env bash
 # Create or update the esports-api CloudFormation stack: security groups, RDS
 # and its secret, launch template, load balancer, Auto Scaling group, and
 # scaling policy (deploy/cloudformation.yaml). Prints the load balancer address.
