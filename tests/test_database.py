@@ -166,3 +166,104 @@ def test_clear_reservations_only(seeded_db):
     assert set(deleted) == {"ReservationEquipment", "Reservations"}
     assert counts["Reservations"] == 0
     assert counts["Spaces"] == 6
+
+
+def test_seed_if_empty_creates_tables_seeds_once_and_preserves_existing_data(db_name):
+    with closing(database.connect()) as db:
+        assert database.seed_if_empty(db) is True
+        assert database.table_counts(db) == {
+            "Spaces": 6,
+            "Computers": 6,
+            "Equipment": 5,
+            "Reservations": 9,
+            "ReservationEquipment": 8,
+        }
+        db.execute("UPDATE Spaces SET space_name = 'Custom Rig' WHERE space_id = 1")
+        assert database.seed_if_empty(db) is False
+        name = db.execute("SELECT space_name FROM Spaces WHERE space_id = 1").fetchone()[0]
+    assert name == "Custom Rig"
+
+
+def test_seed_if_empty_seeds_existing_empty_tables(db_name):
+    with closing(database.connect()) as db:
+        database.create_tables(db)
+        assert database.seed_if_empty(db, "overwatch") is True
+        station_6_active = db.execute("SELECT is_active FROM Spaces WHERE space_id = 6").fetchone()[0]
+    assert station_6_active is True
+
+
+def test_seed_if_empty_rejects_unknown_dataset(db_name):
+    with closing(database.connect()) as db:
+        with pytest.raises(ValueError):
+            database.seed_if_empty(db, "fortnite")
+        assert not database.has_tables(db)
+
+
+def test_seed_if_empty_concurrent_runs_seed_once(db_name):
+    import threading
+
+    results = []
+    errors = []
+    start = threading.Barrier(3, timeout=10)
+
+    def attempt():
+        try:
+            with closing(database.connect()) as db:
+                start.wait()
+                results.append(database.seed_if_empty(db))
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=attempt) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert sorted(results) == [False, False, True]
+    with closing(database.connect()) as db:
+        assert database.table_counts(db) == {
+            "Spaces": 6,
+            "Computers": 6,
+            "Equipment": 5,
+            "Reservations": 9,
+            "ReservationEquipment": 8,
+        }
+
+
+def test_seed_if_empty_waits_for_advisory_lock_and_releases_it(db_name):
+    import threading
+
+    done = threading.Event()
+    results = []
+    errors = []
+
+    def worker():
+        try:
+            with closing(database.connect()) as db:
+                results.append(database.seed_if_empty(db))
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            done.set()
+
+    with closing(database.connect()) as holder:
+        holder.execute("SELECT pg_advisory_lock(%s)", (database.INIT_LOCK_ID,))
+        try:
+            thread = threading.Thread(target=worker)
+            thread.start()
+            assert not done.wait(0.15)
+            assert not database.has_tables(holder)
+        finally:
+            holder.execute("SELECT pg_advisory_unlock(%s)", (database.INIT_LOCK_ID,))
+
+        thread.join(timeout=10)
+        assert done.is_set()
+        assert errors == []
+        assert results == [True]
+        assert database.has_tables(holder)
+        # Confirm seed_if_empty released the advisory lock when finished.
+        acquired = holder.execute("SELECT pg_try_advisory_lock(%s)", (database.INIT_LOCK_ID,)).fetchone()[0]
+        assert acquired is True
+        holder.execute("SELECT pg_advisory_unlock(%s)", (database.INIT_LOCK_ID,))

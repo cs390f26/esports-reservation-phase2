@@ -46,11 +46,19 @@ To look at the data directly: `docker compose exec postgres psql -U esports`.
 | Command | What it does |
 | --- | --- |
 | `python scripts/seed.py` | Create tables if missing, then load the demo data. Refuses if data is already there. |
+| `python scripts/seed.py --if-empty` | Safe first-boot setup: takes a PostgreSQL advisory lock, creates missing tables, and seeds only if empty (exits `0` without changing existing data). Use this in EC2 user data. |
 | `python scripts/seed.py --reset` | Delete every row, then load the demo data. Use this before a demo. |
 | `python scripts/seed.py --reset --dataset overwatch` | Demo data plus an Overwatch match: every desk booked for the current block (or the next one when the lounge is closed). |
 | `python scripts/clear.py` | Delete every row, keep the tables. Add `-y` to skip the prompt. |
 | `python scripts/clear.py --reservations` | Delete only bookings; keep stations and equipment. |
 | `python scripts/init_db.py` | Drop and recreate empty tables (use after changing `schema.sql`). |
+
+On AWS, EC2 user data can safely run this on every instance boot (including simultaneous launches and Auto Scaling scale-out) once `ESPORTS_DB_SECRET_ARN` and `AWS_DEFAULT_REGION` are set:
+
+```bash
+ESPORTS_DB_SECRET_ARN="$ESPORTS_DB_SECRET_ARN" AWS_DEFAULT_REGION=us-east-1 \
+  .venv/bin/python scripts/seed.py --if-empty
+```
 
 The demo data's reservations are dated relative to today, so reseed on the day of a demo. Every block today has at least one confirmed booking, Station 06 is inactive, and one headset is in maintenance. The Overwatch dataset brings Station 06 back online so all six desks are in the match.
 

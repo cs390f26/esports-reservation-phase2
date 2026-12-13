@@ -2,7 +2,10 @@
 
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
+
+from esports import database
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 
@@ -62,3 +65,41 @@ def test_init_db_asks_before_wiping_data(db_name):
     wiped = run("init_db", "-y")
     assert wiped.returncode == 0, wiped.stderr
     assert "Spaces: 6" in run("seed").stdout
+
+
+def test_seed_if_empty_is_idempotent_and_rejects_reset(db_name):
+    first = run("seed", "--if-empty")
+    assert first.returncode == 0, first.stderr
+    assert "Spaces: 6" in first.stdout
+    assert "Seeded" in first.stdout
+
+    second = run("seed", "--if-empty")
+    assert second.returncode == 0, second.stderr
+    assert "skipping seed" in second.stdout
+
+    conflict = run("seed", "--if-empty", "--reset")
+    assert conflict.returncode != 0
+
+
+def test_seed_if_empty_two_runs_at_once(db_name):
+    cmd = [sys.executable, str(SCRIPTS / "seed.py"), "--if-empty"]
+    procs = [
+        subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
+        subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
+    ]
+    outputs = []
+    for proc in procs:
+        stdout, stderr = proc.communicate(timeout=30)
+        assert proc.returncode == 0, stderr
+        outputs.append(stdout)
+
+    assert sorted("Seeded" in out for out in outputs) == [False, True]
+    assert sorted("skipping seed" in out for out in outputs) == [False, True]
+    with closing(database.connect()) as db:
+        assert database.table_counts(db) == {
+            "Spaces": 6,
+            "Computers": 6,
+            "Equipment": 5,
+            "Reservations": 9,
+            "ReservationEquipment": 8,
+        }

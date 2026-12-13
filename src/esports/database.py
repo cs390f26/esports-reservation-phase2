@@ -43,6 +43,8 @@ ID_COLUMNS = {
     "Reservations": "reservation_id",
 }
 IDENTIFIER = re.compile(r"^[A-Za-z0-9_]+$")
+# 64-bit key for pg_advisory_lock during first-boot table creation and seeding ("ESPORTS" in ASCII).
+INIT_LOCK_ID = 0x4553504F525453
 
 DatabaseError = psycopg.Error
 IntegrityError = psycopg.IntegrityError
@@ -259,3 +261,24 @@ def seed(db: Connection, dataset: str = "default") -> None:
     if dataset != "default":
         db.execute_script(DATASETS[dataset].read_text(encoding="utf-8"))
     _sync_id_sequences(db)
+
+
+def seed_if_empty(db: Connection, dataset: str = "default") -> bool:
+    """Create missing tables and load the demo data only if the database is empty.
+
+    Uses a PostgreSQL advisory lock so multiple EC2 instances booting at once
+    serialize their first-boot setup instead of racing. Returns True if this call
+    seeded the database, or False if rows were already present.
+    """
+    if dataset != "default" and dataset not in DATASETS:
+        raise ValueError(f"unknown dataset: {dataset}")
+    db.execute("SELECT pg_advisory_lock(%s)", (INIT_LOCK_ID,))
+    try:
+        if not has_tables(db):
+            create_tables(db)
+        elif row_count(db):
+            return False
+        seed(db, dataset)
+        return True
+    finally:
+        db.execute("SELECT pg_advisory_unlock(%s)", (INIT_LOCK_ID,))
