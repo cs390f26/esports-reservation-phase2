@@ -1,0 +1,68 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Esports Reservation System (Phase 2) - S3 static website for the four pages,
+  app.js, config.js, and styles.css. Deployed as its own stack (esports-site),
+  separate from the API + database stack, so tearing one down leaves the other.
+
+# Request path: browser --HTTP--> S3 website endpoint (pages, JS, CSS)
+#               browser --HTTP--> API stack's load balancer (fetch calls in app.js)
+# upload_site.sh writes the API stack's ApiUrl into config.js on the way up.
+
+Resources:
+  # ============================================================================
+  # S3 WEBSITE BUCKET
+  # ============================================================================
+  # Bucket names are global across all AWS accounts, so the name adds the account
+  # id: <stack name>-<account id>, e.g. esports-site-123456789012. Keep the stack
+  # name lowercase, since bucket names can't contain capital letters.
+  SiteBucket:
+    Type: AWS::S3::Bucket
+    # CloudFormation can only delete an empty bucket; teardown_site.sh empties it
+    # first. Delete (not Retain) so the stack leaves nothing behind.
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BucketName: !Sub "${AWS::StackName}-${AWS::AccountId}"
+      # Static website hosting: "/" serves the overview page, and unknown paths
+      # fall back to it too instead of showing S3's XML error page.
+      WebsiteConfiguration:
+        IndexDocument: 01-overview.html
+        ErrorDocument: 01-overview.html
+      # New buckets block all public access by default. Allow a public bucket
+      # policy (below) but keep object ACLs blocked: the policy is the only way
+      # anything becomes public.
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: false
+        RestrictPublicBuckets: false
+      # ACLs disabled; the bucket owner owns every object.
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-bucket"
+
+  # Anyone may read (GET) the site's files. Nobody else may list, write, or delete.
+  SiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SiteBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: PublicReadForWebsite
+            Effect: Allow
+            Principal: "*"
+            Action: s3:GetObject
+            Resource: !Sub "${SiteBucket.Arn}/*"
+
+Outputs:
+  BucketName:
+    Description: Name of the S3 bucket holding the pages (upload_site.sh syncs into it).
+    Value: !Ref SiteBucket
+
+  WebsiteURL:
+    Description: Public URL of the site (HTTP only; S3 website endpoints don't serve HTTPS).
+    Value: !GetAtt SiteBucket.WebsiteURL
