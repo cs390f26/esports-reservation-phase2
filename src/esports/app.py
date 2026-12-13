@@ -410,7 +410,10 @@ def create_reservation():
         return error(400, "INVALID_REQUEST", "Check the reservation details and try again.")
     if hour not in START_HOURS:
         return error(400, "INVALID_TIME_BLOCK", "Choose one of the available time blocks.")
-    if not isinstance(equipment_ids, list) or len(set(equipment_ids)) != len(equipment_ids):
+    valid_equipment = isinstance(equipment_ids, list) and all(
+        isinstance(item, int) and not isinstance(item, bool) for item in equipment_ids
+    )
+    if not valid_equipment or len(set(equipment_ids)) != len(equipment_ids):
         return error(400, "INVALID_REQUEST", "Check the reservation details and try again.")
 
     start, end = block_times(day, hour)
@@ -433,7 +436,9 @@ def create_reservation():
             db.rollback()
             return error(409, "SPACE_INACTIVE", "This space is not open for reservations. Choose another space.")
 
-        for equipment_id in equipment_ids:
+        # Lock equipment in ascending id order so concurrent opposite-order
+        # requests (e.g. [1, 2] vs [2, 1]) cannot deadlock.
+        for equipment_id in sorted(equipment_ids):
             locked = db.execute(
                 "SELECT 1 FROM Equipment WHERE equipment_id = %s FOR UPDATE",
                 (equipment_id,),

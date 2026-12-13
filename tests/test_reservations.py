@@ -254,3 +254,30 @@ def test_unique_index_catches_a_booking_written_after_the_check(client, book):
     response = book()
     assert response.status_code == 409
     assert response.get_json()["code"] == "SPACE_BOOKED"
+
+
+def test_parallel_opposite_order_equipment_bookings_do_not_deadlock(client, clock):
+    import threading
+
+    from esports import app as app_module
+
+    statuses = []
+    start = threading.Barrier(2, timeout=10)
+    requests = [
+        {"user_id": "racer 1", "space_id": 1, "equipment_ids": [1, 2], "date": TOMORROW, "start_hour": 14},
+        {"user_id": "racer 2", "space_id": 2, "equipment_ids": [2, 1], "date": TOMORROW, "start_hour": 14},
+    ]
+
+    def attempt(body):
+        with app_module.app.test_client() as own_client:
+            start.wait()
+            statuses.append(own_client.post("/reservations", json=body).status_code)
+
+    threads = [threading.Thread(target=attempt, args=(body,)) for body in requests]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(statuses) == [201, 409]
+    assert len(client.get("/reservations").get_json()) == 1
