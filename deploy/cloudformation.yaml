@@ -49,9 +49,32 @@ Parameters:
     Description: IPv4 range allowed to SSH (port 22) into the Flask instances.
 
   # ----------------------------------------------------------------------------
-  # TODO (EC2 Flask): Uncomment or add parameters needed for Launch Template / ASG
+  # EC2 Flask instances (launch template and Auto Scaling group)
   # ----------------------------------------------------------------------------
-  
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    # AWS's public SSM parameter always points at the newest Amazon Linux 2023 AMI.
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: AMI for the Flask instances (resolved from the SSM public parameter).
+
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    Description: EC2 instance type for the Flask instances.
+
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Default: vockey
+    Description: Key pair for SSH (vockey is the Learner Lab key, labsuser.pem).
+
+  TargetRequestsPerInstance:
+    Type: Number
+    Default: 200
+    MinValue: 1
+    Description: >-
+      Target-tracking goal, in ALB requests per instance per minute. Above it the
+      group adds instances (up to 3); well below it, it removes them (down to 1).
+
   # ----------------------------------------------------------------------------
   # TODO (S3): Optional CORS origin parameter if restricting flask-cors to the
   #            separately deployed S3 website URL (e.g. http://<bucket>.s3-website-us-east-1.amazonaws.com)
@@ -203,7 +226,136 @@ Resources:
   # ============================================================================
   # SECTION 3: EC2 FLASK API, LOAD BALANCER & AUTO SCALING GROUP
   # ============================================================================
-  # TODO (EC2 Flask): Add the compute and load balancing resources below:
+  # Request path: browser -> ApplicationLoadBalancer (:80) -> HttpListener ->
+  # TargetGroup -> a healthy instance in FlaskAutoScalingGroup (:5000).
+  # FlaskScalingPolicy adds or removes instances as requests per instance change.
+
+  # Blueprint for every Flask instance the Auto Scaling group launches. Learner Lab
+  # can't create IAM roles, so instances use the existing LabInstanceProfile, which
+  # lets the app read DBSecret from Secrets Manager.
+  FlaskLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub "${AWS::StackName}-flask"
+      LaunchTemplateData:
+        ImageId: !Ref LatestAmiId
+        InstanceType: !Ref InstanceType
+        KeyName: !Ref KeyName
+        IamInstanceProfile:
+          Name: LabInstanceProfile
+        SecurityGroupIds:
+          - !Ref AppSecurityGroup
+        # Require IMDSv2 tokens for the instance metadata service (boto3 handles this).
+        MetadataOptions:
+          HttpTokens: required
+        # User data: download deploy/userdata-flask.sh from the repo and run it once
+        # as root on first boot (same pattern as the voting-* repos). !Sub passes the
+        # two values only this stack knows: the secret's ARN and the region.
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            curl -fsSL "https://raw.githubusercontent.com/cs390f26/esports-reservation-phase2/main/deploy/userdata-flask.sh" \
+              -o /tmp/esports-userdata.sh
+            ESPORTS_DB_SECRET_ARN=${DBSecret} AWS_DEFAULT_REGION=${AWS::Region} \
+              bash /tmp/esports-userdata.sh
+
+  # The instances the load balancer sends traffic to. It checks /health on each
+  # one; an instance that fails is taken out of rotation, and the Auto Scaling
+  # group replaces it.
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref VpcId
+      TargetType: instance
+      Protocol: HTTP
+      Port: 5000
+      HealthCheckProtocol: HTTP
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Matcher:
+        HttpCode: "200"
+      TargetGroupAttributes:
+        # Let in-flight requests finish for 30 s (not the default 300 s) when an
+        # instance is removed, so scale-in and teardown don't stall.
+        - Key: deregistration_delay.timeout_seconds
+          Value: "30"
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-flask-tg"
+
+  # Public entry point for the API, spread across the given subnets (two AZs).
+  ApplicationLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Type: application
+      Scheme: internet-facing
+      Subnets: !Ref SubnetIds
+      SecurityGroups:
+        - !Ref ALBSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-alb"
+
+  # Accepts HTTP on port 80 and forwards every request to the target group.
+  HttpListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Protocol: HTTP
+      Port: 80
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+  # Keeps 1 to 3 Flask instances running across the subnets and registers each
+  # one with the target group. ELB health checks mean an instance whose /health
+  # fails gets replaced. It waits for DBSecretAttachment (and so for RDS), because
+  # the first instance seeds the database on boot.
+  FlaskAutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    DependsOn:
+      - DBSecretAttachment
+      - HttpListener
+    Properties:
+      MinSize: "1"
+      MaxSize: "3"
+      DesiredCapacity: "1"
+      VPCZoneIdentifier: !Ref SubnetIds
+      LaunchTemplate:
+        LaunchTemplateId: !Ref FlaskLaunchTemplate
+        Version: !GetAtt FlaskLaunchTemplate.LatestVersionNumber
+      TargetGroupARNs:
+        - !Ref TargetGroup
+      HealthCheckType: ELB
+      # Give user data about 5 minutes (installs, clone, seed) before health checks count.
+      HealthCheckGracePeriod: 300
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-flask"
+          PropagateAtLaunch: true
+
+  # Target tracking: CloudWatch watches requests per instance from the ALB and
+  # moves the group's size to keep it near TargetRequestsPerInstance. It creates
+  # and manages its own CloudWatch alarms (AlarmHigh to scale out, AlarmLow to scale in).
+  FlaskScalingPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref FlaskAutoScalingGroup
+      PolicyType: TargetTrackingScaling
+      # Don't count a new instance's metrics until it has had time to boot.
+      EstimatedInstanceWarmup: 300
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ALBRequestCountPerTarget
+          # Format: app/<alb-name>/<id>/targetgroup/<tg-name>/<id>
+          ResourceLabel: !Join
+            - "/"
+            - - !GetAtt ApplicationLoadBalancer.LoadBalancerFullName
+              - !GetAtt TargetGroup.TargetGroupFullName
+        TargetValue: !Ref TargetRequestsPerInstance
 
   # ============================================================================
   # SECTION 4: S3 STATIC WEBSITE (SEPARATE DEPLOYMENT — DO NOT PUT BUCKET HERE)
@@ -230,11 +382,11 @@ Outputs:
     Description: ARN of the Secrets Manager secret holding username, password, host, port, and dbname.
     Value: !Ref DBSecret
 
-  # TODO (EC2 Flask): Uncomment once ApplicationLoadBalancer is added in Section 3.
-  # LoadBalancerDNS:
-  #   Description: Public DNS name of the Application Load Balancer (used by the S3 frontend).
-  #   Value: !GetAtt ApplicationLoadBalancer.DNSName
-  #
-  # ApiUrl:
-  #   Description: Base URL for the Flask API behind the ALB.
-  #   Value: !Sub "http://${ApplicationLoadBalancer.DNSName}"
+  # Load balancer outputs: the website upload writes ApiUrl into config.js.
+  LoadBalancerDNS:
+    Description: Public DNS name of the Application Load Balancer (used by the S3 frontend).
+    Value: !GetAtt ApplicationLoadBalancer.DNSName
+
+  ApiUrl:
+    Description: Base URL for the Flask API behind the ALB.
+    Value: !Sub "http://${ApplicationLoadBalancer.DNSName}"

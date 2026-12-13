@@ -1,5 +1,5 @@
 [Unit]
-Description=Esports reservation app (gunicorn)
+Description=Esports reservation API (gunicorn)
 After=network-online.target
 Wants=network-online.target
 
@@ -7,10 +7,12 @@ Wants=network-online.target
 Type=simple
 User=ec2-user
 Group=ec2-user
-WorkingDirectory=/home/ec2-user/esports-reservation-monolith
-# One worker keeps SQLite writes on a single process. Port 5000 is open only
-# to the proxy security group; nginx is the public entry point.
-ExecStart=/home/ec2-user/esports-reservation-monolith/.venv/bin/gunicorn --workers 1 --bind 0.0.0.0:5000 esports.app:app
+WorkingDirectory=/home/ec2-user/esports-reservation-phase2
+# ESPORTS_DB_SECRET_ARN and AWS_DEFAULT_REGION, written by userdata-flask.sh.
+EnvironmentFile=/etc/esports.env
+# Port 5000 is open only to the load balancer's security group. Several
+# workers are safe because the data lives in RDS, not on this instance.
+ExecStart=/home/ec2-user/esports-reservation-phase2/.venv/bin/gunicorn --workers 3 --bind 0.0.0.0:5000 esports.app:app
 Restart=on-failure
 RestartSec=5
 
