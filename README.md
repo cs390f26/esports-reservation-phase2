@@ -17,6 +17,7 @@ pip install -e .                # installs the esports package
 docker compose up -d           # local PostgreSQL 16 (needs Docker Desktop)
 python scripts/seed.py          # creates the tables and loads the demo data
 flask --app esports.app run     # the API on http://127.0.0.1:5000 (it serves no pages)
+# In a second terminal (with .venv activated):
 open src/esports/static/01-overview.html   # the pages, calling the local API (macOS)
 pytest                          # unit tests with coverage
 ```
@@ -81,6 +82,7 @@ Deploy the API before the website: the upload writes the load balancer address i
 | `scripts/seed.py`                                                    | Load the demo data (`--reset` to replace existing rows, `--dataset overwatch` for the match scenario)                            |
 | `scripts/clear.py`                                                   | Delete every row, or only bookings with `--reservations`                                                                         |
 | `setup.py`, `requirements.txt`                                       | Package definition and the libraries to install (app, server, and dev tools)                                                     |
+| `compose.yaml`                                                       | Local PostgreSQL 16 container for development and tests (`docker compose up -d`)                                                 |
 | `pytest.ini`, `ruff.toml`                                            | Test settings (90% coverage minimum) and lint/format settings                                                                    |
 | `.github/workflows/ci.yml`                                           | Runs ruff and pytest on every push to `main` and every pull request                                                              |
 | `deploy/cloudformation.yaml`                                         | The `esports-api` stack: security groups, RDS and its secret, launch template, load balancer, Auto Scaling group, scaling policy |

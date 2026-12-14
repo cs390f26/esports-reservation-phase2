@@ -17,7 +17,7 @@ pip install -r requirements.txt
 pip install -e .
 ```
 
-`requirements.txt` installs Flask, gunicorn, psycopg (the PostgreSQL driver), boto3 (reads the database secret on AWS), and the dev tools (pytest, pytest-cov, ruff). `pip install -e .` installs this repo as the `esports` package in editable mode, so code changes take effect without reinstalling.
+`requirements.txt` installs Flask, flask-cors, gunicorn, psycopg (the PostgreSQL driver), boto3 (reads the database secret on AWS), and the dev tools (pytest, pytest-cov, ruff). `pip install -e .` installs this repo as the `esports` package in editable mode, so code changes take effect without reinstalling.
 
 Activate the environment again in each new terminal. When you add a library the app needs, add it to `requirements.txt` (so the EC2 instance gets it) and to `install_requires` in `setup.py`.
 
@@ -144,4 +144,4 @@ Settings are in `ruff.toml`.
 | `connection refused` / `Connection timed out` on 127.0.0.1:5432 | PostgreSQL isn't running | Start Docker Desktop, then `docker compose up -d` |
 | "The lounge database could not be reached." in the UI, or `relation "spaces" does not exist` | The tables were never created | `python scripts/seed.py` |
 | No reservations show as booked | The demo data was seeded on an earlier day | `python scripts/seed.py --reset` |
-| `Address already in use` | Port 5000 is taken (on macOS, often AirPlay Receiver) | `flask --app esports.app run --port 5001` |
+| `Address already in use` | Port 5000 is taken (on macOS, often AirPlay Receiver) | Turn off AirPlay Receiver in macOS System Settings, or run `flask --app esports.app run --port 5001` and update `http://127.0.0.1:5000` in `src/esports/static/config.js` to match |
