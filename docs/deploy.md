@@ -52,7 +52,7 @@ deploy/deploy_api.sh TargetRequestsPerInstance=50                          # sca
 
 ### What happens on each instance
 
-The launch template's user data downloads `deploy/userdata-flask.sh` from GitHub and runs it once as root on first boot, passing the secret's ARN and the region. The script sets the timezone to `America/New_York`, installs Python 3.12, clones the repo into a virtual environment, and runs `scripts/seed.py --if-empty`. That command creates the tables and loads the demo data only when the database is empty; an advisory lock stops two instances from seeding at once. Finally it starts gunicorn on port 5000 through `deploy/esports.service`. Output goes to `/var/log/cloud-init-output.log`.
+The launch template's user data downloads `deploy/userdata-flask.sh` from GitHub and runs it once as root on first boot, passing the secret's ARN and the region. The script sets the timezone to `America/New_York`, installs Python 3.12, clones the repo and creates a virtual environment inside it, and runs `scripts/seed.py --if-empty`. That command creates the tables and loads the demo data only when the database is empty; an advisory lock stops two instances from seeding at once. Finally it starts gunicorn on port 5000 through `deploy/esports.service`. Output goes to `/var/log/cloud-init-output.log`.
 
 ## Where to read the load balancer address
 
@@ -167,6 +167,8 @@ Delete the stack at the end of each work session; RDS and the load balancer use 
 User data runs only on first boot. To put new commits on the instances, push to `main` and replace them; the data stays in RDS:
 
 ```bash
+ASG=$(aws cloudformation describe-stack-resources --stack-name esports-api \
+  --query "StackResources[?ResourceType=='AWS::AutoScaling::AutoScalingGroup'].PhysicalResourceId" --output text)
 aws autoscaling start-instance-refresh --auto-scaling-group-name "$ASG"
 ```
 
